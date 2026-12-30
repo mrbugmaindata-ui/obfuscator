@@ -1,0 +1,969 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>REVIVED Obfuscator</title>
+<style>
+  * { box-sizing: border-box; }
+  body {
+    background: #0d0d0f; color: #e4e4e7;
+    font-family: system-ui, -apple-system, sans-serif;
+    margin: 0 auto; padding: 16px; max-width: 960px;
+  }
+  h1 { color: #4a9eff; font-size: 20px; margin: 0 0 12px; }
+  textarea {
+    width: 100%; height: 280px;
+    background: #070709; color: #e4e4e7;
+    border: 1px solid #27272a; border-radius: 6px;
+    padding: 10px; font-family: Consolas, Monaco, monospace;
+    font-size: 13px; resize: vertical; display: block; margin-bottom: 10px;
+  }
+  textarea:focus { outline: none; border-color: #4a9eff; }
+  .row { display: flex; gap: 10px; margin-bottom: 10px; }
+  button {
+    flex: 1; background: #4a9eff; color: #000; border: none;
+    padding: 12px; border-radius: 6px; font-weight: 700;
+    font-size: 15px; cursor: pointer;
+  }
+  button:disabled { background: #27272a; color: #71717a; cursor: not-allowed; }
+  #copy { background: #27272a; color: #e4e4e7; }
+  #status { font-family: monospace; font-size: 12px; min-height: 18px; color: #71717a; }
+  #status.err { color: #ff6666; }
+  #status.ok { color: #66dd66; }
+  #status.work { color: #7fbfff; }
+</style>
+</head>
+<body>
+<h1>REVIVED Obfuscator</h1>
+<textarea id="src" spellcheck="false" placeholder="Paste Roblox Luau script here..."></textarea>
+<div class="row">
+  <button id="run">Obfuscate</button>
+  <button id="copy" disabled>Copy</button>
+</div>
+<textarea id="out" spellcheck="false" readonly placeholder="Obfuscated output..."></textarea>
+<div id="status"></div>
+
+<script src="https://cdn.jsdelivr.net/npm/luaparse@0.3.1/luaparse.min.js"></script>
+<script>
+const $ = id => document.getElementById(id);
+
+const VM_TEMPLATE = String.raw`
+local __RT = {}
+
+do
+    local ok, env = pcall(getfenv, 0)
+    if not ok or type(env) ~= "table" then
+        ok, env = pcall(getfenv, 1)
+    end
+    if not ok or type(env) ~= "table" then
+        env = _G
+    end
+    __RT.env = env
+    __RT.U = table.unpack or unpack
+    __RT.built = {
+        game = game, workspace = workspace, script = script,
+        Instance = Instance, task = task, Enum = Enum,
+        Color3 = Color3, Vector3 = Vector3, Vector2 = Vector2,
+        CFrame = CFrame, UDim = UDim, UDim2 = UDim2,
+        BrickColor = BrickColor, NumberRange = NumberRange,
+        NumberSequence = NumberSequence, NumberSequenceKeypoint = NumberSequenceKeypoint,
+        ColorSequence = ColorSequence, ColorSequenceKeypoint = ColorSequenceKeypoint,
+        TweenInfo = TweenInfo, Ray = Ray, Region3 = Region3,
+        PhysicalProperties = PhysicalProperties, Rect = Rect,
+        Random = Random, DateTime = DateTime, Faces = Faces, Axes = Axes,
+        Font = Font, PathWaypoint = PathWaypoint,
+        OverlapParams = OverlapParams, RaycastParams = RaycastParams,
+        RaycastResult = RaycastResult, SharedTable = SharedTable,
+        Content = Content, buffer = buffer,
+        wait = wait, spawn = spawn, delay = delay,
+        tick = tick, time = time, typeof = typeof,
+        warn = warn, print = print, require = require,
+        getfenv = getfenv, setfenv = setfenv, shared = shared, _G = _G,
+        table = table, string = string, math = math, bit32 = bit32,
+        coroutine = coroutine, os = os, utf8 = utf8,
+        pcall = pcall, xpcall = xpcall, select = select,
+        type = type, tostring = tostring, tonumber = tonumber,
+        ipairs = ipairs, pairs = pairs, next = next, unpack = unpack,
+        setmetatable = setmetatable, getmetatable = getmetatable,
+        rawget = rawget, rawset = rawset, rawequal = rawequal,
+        rawlen = rawlen, newproxy = newproxy, assert = assert, error = error,
+        collectgarbage = collectgarbage, gcinfo = gcinfo
+    }
+end
+
+do
+    function __RT.scope(parent)
+        return { vars = {}, has = {}, parent = parent }
+    end
+    function __RT.decl(sc, name, val)
+        sc.has[name] = true
+        sc.vars[name] = val
+    end
+    function __RT.get(sc, name)
+        local s = sc
+        while s ~= nil do
+            if s.has[name] then return s.vars[name] end
+            s = s.parent
+        end
+        return __RT.getg(name)
+    end
+    function __RT.set(sc, name, val)
+        local s = sc
+        while s ~= nil do
+            if s.has[name] then
+                s.vars[name] = val
+                return
+            end
+            s = s.parent
+        end
+        local env = __RT.env
+        if env ~= nil then env[name] = val end
+    end
+    function __RT.getg(name)
+        local env = __RT.env
+        if env ~= nil then
+            local v = env[name]
+            if v ~= nil then return v end
+        end
+        local b = __RT.built
+        if b ~= nil then
+            local v = b[name]
+            if v ~= nil then return v end
+        end
+        return _G[name]
+    end
+    function __RT.pack(...)
+        local t = { n = select("#", ...) }
+        local i = 1
+        local n = t.n
+        while i <= n do
+            t[i] = select(i, ...)
+            i = i + 1
+        end
+        return t
+    end
+end
+
+do
+    function __RT.bin(op, a, b)
+        if op == "+" then return a + b
+        elseif op == "-" then return a - b
+        elseif op == "*" then return a * b
+        elseif op == "/" then return a / b
+        elseif op == "%" then return a % b
+        elseif op == "^" then return a ^ b
+        elseif op == ".." then return a .. b
+        elseif op == "==" then return a == b
+        elseif op == "~=" then return a ~= b
+        elseif op == "<" then return a < b
+        elseif op == "<=" then return a <= b
+        elseif op == ">" then return a > b
+        elseif op == ">=" then return a >= b
+        else error("bad op") end
+    end
+    function __RT.un(op, a)
+        if op == "-" then return -a
+        elseif op == "not" then return not a
+        elseif op == "#" then return #a
+        else error("bad unop") end
+    end
+end
+
+do
+    function __RT.call(e, sc)
+        local base = e.base
+        local fn, self_val, is_m = nil, nil, false
+        if base ~= nil and base.type == "MemberExpression" and base.indexer == ":" then
+            is_m = true
+            self_val = __RT.eval(base.base, sc)
+            fn = self_val[base.identifier.name]
+        else
+            fn = __RT.eval(base, sc)
+        end
+        local exprs
+        if e.type == "CallExpression" then
+            exprs = e.arguments or {}
+        elseif e.type == "StringCallExpression" then
+            if e.argument ~= nil then exprs = { e.argument } else exprs = {} end
+        elseif e.type == "TableCallExpression" then
+            if e.arguments ~= nil then
+                exprs = e.arguments
+            elseif e.argument ~= nil then
+                exprs = { e.argument }
+            else
+                exprs = {}
+            end
+        else
+            exprs = {}
+        end
+        local args = {}
+        local an = 0
+        if is_m then
+            an = 1
+            args[1] = self_val
+        end
+        local n = #exprs
+        local i = 1
+        while i <= n do
+            local a = exprs[i]
+            if i == n and (a.type == "CallExpression" or a.type == "StringCallExpression" or a.type == "TableCallExpression" or a.type == "VarargLiteral") then
+                local r = __RT.multi(a, sc)
+                local j = 1
+                while j <= r.n do
+                    an = an + 1
+                    args[an] = r[j]
+                    j = j + 1
+                end
+            else
+                an = an + 1
+                args[an] = __RT.eval(a, sc)
+            end
+            i = i + 1
+        end
+        if fn == nil then
+            error("attempt to call a nil value")
+        end
+        if an == 0 then return fn()
+        elseif an == 1 then return fn(args[1])
+        elseif an == 2 then return fn(args[1], args[2])
+        elseif an == 3 then return fn(args[1], args[2], args[3])
+        elseif an == 4 then return fn(args[1], args[2], args[3], args[4])
+        elseif an == 5 then return fn(args[1], args[2], args[3], args[4], args[5])
+        elseif an == 6 then return fn(args[1], args[2], args[3], args[4], args[5], args[6])
+        elseif an <= 1024 then return fn(__RT.U(args, 1, an))
+        else error("too many arguments") end
+    end
+    function __RT.multi(e, sc)
+        if e.type == "CallExpression" or e.type == "StringCallExpression" or e.type == "TableCallExpression" then
+            return __RT.pack(__RT.call(e, sc))
+        elseif e.type == "VarargLiteral" then
+            if sc.varargs ~= nil then return sc.varargs end
+            return { n = 0 }
+        else
+            return __RT.pack(__RT.eval(e, sc))
+        end
+    end
+    function __RT.list(exprs, sc)
+        local vals = { n = 0 }
+        if exprs == nil then return vals end
+        local n = #exprs
+        local i = 1
+        while i <= n do
+            local a = exprs[i]
+            if i == n and (a.type == "CallExpression" or a.type == "StringCallExpression" or a.type == "TableCallExpression" or a.type == "VarargLiteral") then
+                local r = __RT.multi(a, sc)
+                local j = 1
+                while j <= r.n do
+                    vals.n = vals.n + 1
+                    vals[vals.n] = r[j]
+                    j = j + 1
+                end
+            else
+                vals.n = vals.n + 1
+                vals[vals.n] = __RT.eval(a, sc)
+            end
+            i = i + 1
+        end
+        return vals
+    end
+end
+
+do
+    function __RT.func(e, parent_sc)
+        local params = e.parameters or {}
+        local fixed = {}
+        local is_var = false
+        local i = 1
+        while i <= #params do
+            local p = params[i]
+            if p.type == "VarargLiteral" or p.name == "..." then
+                is_var = true
+            else
+                fixed[#fixed + 1] = p.name
+            end
+            i = i + 1
+        end
+        local nfixed = #fixed
+        local body = e.body
+        return function(...)
+            local sc = __RT.scope(parent_sc)
+            local argn = select("#", ...)
+            if is_var and argn > nfixed then
+                sc.varargs = __RT.pack(select(nfixed + 1, ...))
+            else
+                sc.varargs = { n = 0 }
+            end
+            local k = 1
+            while k <= nfixed do
+                __RT.decl(sc, fixed[k], select(k, ...))
+                k = k + 1
+            end
+            local sig = __RT.exec(body, sc)
+            if sig ~= nil and sig.kind == "return" then
+                local vals = sig.vals
+                if vals.n == 0 then return
+                elseif vals.n == 1 then return vals[1]
+                elseif vals.n == 2 then return vals[1], vals[2]
+                elseif vals.n == 3 then return vals[1], vals[2], vals[3]
+                elseif vals.n == 4 then return vals[1], vals[2], vals[3], vals[4]
+                elseif vals.n <= 1024 then return __RT.U(vals, 1, vals.n)
+                else error("too many return values") end
+            end
+        end
+    end
+
+    function __RT.eval(e, sc)
+        local t = e.type
+        if t == "Identifier" then
+            return __RT.get(sc, e.name)
+        elseif t == "StringLiteral" or t == "NumericLiteral" or t == "BooleanLiteral" then
+            return e.value
+        elseif t == "NilLiteral" then
+            return nil
+        elseif t == "VarargLiteral" then
+            if sc.varargs ~= nil and sc.varargs.n >= 1 then return sc.varargs[1] end
+            return nil
+        elseif t == "TableConstructorExpression" then
+            local tbl = {}
+            local fields = e.fields or {}
+            local pos = 0
+            local n = #fields
+            local i = 1
+            while i <= n do
+                local f = fields[i]
+                if f.type == "TableKey" then
+                    tbl[__RT.eval(f.key, sc)] = __RT.eval(f.value, sc)
+                elseif f.type == "TableKeyString" then
+                    tbl[f.key.name] = __RT.eval(f.value, sc)
+                elseif f.type == "TableValue" then
+                    local fv = f.value
+                    if i == n and (fv.type == "CallExpression" or fv.type == "StringCallExpression" or fv.type == "TableCallExpression" or fv.type == "VarargLiteral") then
+                        local r = __RT.multi(fv, sc)
+                        local j = 1
+                        while j <= r.n do
+                            pos = pos + 1
+                            tbl[pos] = r[j]
+                            j = j + 1
+                        end
+                    else
+                        pos = pos + 1
+                        tbl[pos] = __RT.eval(fv, sc)
+                    end
+                end
+                i = i + 1
+            end
+            return tbl
+        elseif t == "BinaryExpression" then
+            return __RT.bin(e.operator, __RT.eval(e.left, sc), __RT.eval(e.right, sc))
+        elseif t == "LogicalExpression" then
+            local a = __RT.eval(e.left, sc)
+            if e.operator == "and" then
+                if not a then return a end
+                return __RT.eval(e.right, sc)
+            else
+                if a then return a end
+                return __RT.eval(e.right, sc)
+            end
+        elseif t == "UnaryExpression" then
+            return __RT.un(e.operator, __RT.eval(e.argument, sc))
+        elseif t == "MemberExpression" then
+            local base = __RT.eval(e.base, sc)
+            return base[e.identifier.name]
+        elseif t == "IndexExpression" then
+            local base = __RT.eval(e.base, sc)
+            local key = __RT.eval(e.index, sc)
+            return base[key]
+        elseif t == "CallExpression" or t == "StringCallExpression" or t == "TableCallExpression" then
+            return __RT.call(e, sc)
+        elseif t == "FunctionDeclaration" then
+            return __RT.func(e, sc)
+        elseif t == "ParenthesizedExpression" then
+            local v = __RT.eval(e.expression, sc)
+            return v
+        else
+            error("bad expr " .. tostring(t))
+        end
+    end
+end
+
+do
+    function __RT.exec(stmts, sc)
+        local n = #stmts
+        local i = 1
+        while i <= n do
+            local sig = __RT.stat(stmts[i], sc)
+            if sig ~= nil then
+                if sig.kind == "break" or sig.kind == "return" then
+                    return sig
+                end
+            end
+            i = i + 1
+        end
+    end
+
+    function __RT.stat(s, sc)
+        local t = s.type
+        if t == "LocalStatement" then
+            local vars = s.variables or {}
+            local vals = __RT.list(s.init, sc)
+            local i = 1
+            while i <= #vars do
+                __RT.decl(sc, vars[i].name, vals[i])
+                i = i + 1
+            end
+        elseif t == "AssignmentStatement" then
+            local vars = s.variables or {}
+            local vals = __RT.list(s.init, sc)
+            local i = 1
+            while i <= #vars do
+                local v = vars[i]
+                local val = vals[i]
+                if v.type == "Identifier" then
+                    __RT.set(sc, v.name, val)
+                elseif v.type == "MemberExpression" then
+                    local obj = __RT.eval(v.base, sc)
+                    obj[v.identifier.name] = val
+                elseif v.type == "IndexExpression" then
+                    local obj = __RT.eval(v.base, sc)
+                    local key = __RT.eval(v.index, sc)
+                    obj[key] = val
+                end
+                i = i + 1
+            end
+        elseif t == "CallStatement" then
+            __RT.call(s.expression, sc)
+        elseif t == "DoStatement" then
+            return __RT.exec(s.body, __RT.scope(sc))
+        elseif t == "WhileStatement" then
+            local cond = s.condition
+            while true do
+                if not __RT.eval(cond, sc) then break end
+                local sig = __RT.exec(s.body, __RT.scope(sc))
+                if sig ~= nil then
+                    if sig.kind == "break" then break end
+                    if sig.kind == "return" then return sig end
+                end
+            end
+        elseif t == "RepeatStatement" then
+            local cond = s.condition
+            while true do
+                local inner = __RT.scope(sc)
+                local sig = __RT.exec(s.body, inner)
+                if sig ~= nil then
+                    if sig.kind == "break" then break end
+                    if sig.kind == "return" then return sig end
+                end
+                if __RT.eval(cond, inner) then break end
+            end
+        elseif t == "IfStatement" then
+            local clauses = s.clauses or {}
+            local i = 1
+            while i <= #clauses do
+                local cl = clauses[i]
+                if cl.type == "IfClause" or cl.type == "ElseifClause" then
+                    if __RT.eval(cl.condition, sc) then
+                        return __RT.exec(cl.body, __RT.scope(sc))
+                    end
+                elseif cl.type == "ElseClause" then
+                    return __RT.exec(cl.body, __RT.scope(sc))
+                end
+                i = i + 1
+            end
+        elseif t == "ReturnStatement" then
+            local vals = __RT.list(s.arguments, sc)
+            return { kind = "return", vals = vals }
+        elseif t == "BreakStatement" then
+            return { kind = "break" }
+        elseif t == "FunctionDeclaration" then
+            local ident = s.identifier
+            if ident == nil then return end
+            local fn_ast = s
+            if ident.type == "MemberExpression" and ident.indexer == ":" then
+                local np = { { type = "Identifier", name = "self" } }
+                local params = s.parameters or {}
+                local pi = 1
+                while pi <= #params do
+                    np[#np + 1] = params[pi]
+                    pi = pi + 1
+                end
+                local clone = {}
+                for k, v in pairs(s) do clone[k] = v end
+                clone.parameters = np
+                fn_ast = clone
+            end
+            if s.isLocal and ident.type == "Identifier" then
+                __RT.decl(sc, ident.name, nil)
+                local fn = __RT.func(fn_ast, sc)
+                sc.vars[ident.name] = fn
+            else
+                local fn = __RT.func(fn_ast, sc)
+                if ident.type == "Identifier" then
+                    __RT.set(sc, ident.name, fn)
+                elseif ident.type == "MemberExpression" then
+                    local obj = __RT.eval(ident.base, sc)
+                    obj[ident.identifier.name] = fn
+                end
+            end
+        elseif t == "ForNumericStatement" then
+            local startv = __RT.eval(s.start, sc)
+            local stopv = __RT.eval(s["end"], sc)
+            local stepv = 1
+            if s.step ~= nil then stepv = __RT.eval(s.step, sc) end
+            local iv = startv
+            while (stepv > 0 and iv <= stopv) or (stepv <= 0 and iv >= stopv) do
+                local inner = __RT.scope(sc)
+                __RT.decl(inner, s.variable.name, iv)
+                local sig = __RT.exec(s.body, inner)
+                if sig ~= nil then
+                    if sig.kind == "break" then break end
+                    if sig.kind == "return" then return sig end
+                end
+                iv = iv + stepv
+            end
+        elseif t == "ForGenericStatement" then
+            local iters = __RT.list(s.iterators, sc)
+            local iter_fn = iters[1]
+            local state = iters[2]
+            local control = iters[3]
+            while true do
+                local r = __RT.pack(iter_fn(state, control))
+                control = r[1]
+                if control == nil then break end
+                local inner = __RT.scope(sc)
+                local vars = s.variables or {}
+                local vi = 1
+                while vi <= #vars do
+                    __RT.decl(inner, vars[vi].name, r[vi])
+                    vi = vi + 1
+                end
+                local sig = __RT.exec(s.body, inner)
+                if sig ~= nil then
+                    if sig.kind == "break" then break end
+                    if sig.kind == "return" then return sig end
+                end
+            end
+        end
+    end
+end
+
+do
+    function __RT.json(str)
+        local pos = 1
+        local len = #str
+        local function skip()
+            while pos <= len do
+                local c = string.byte(str, pos)
+                if c == 32 or c == 9 or c == 10 or c == 13 then
+                    pos = pos + 1
+                else
+                    break
+                end
+            end
+        end
+        local parse_value
+        local function parse_str()
+            pos = pos + 1
+            local out = {}
+            local on = 0
+            while pos <= len do
+                local c = string.byte(str, pos)
+                if c == 34 then
+                    pos = pos + 1
+                    return table.concat(out)
+                elseif c == 92 then
+                    local nx = string.byte(str, pos + 1)
+                    if nx == 34 or nx == 92 or nx == 47 then
+                        on = on + 1; out[on] = string.char(nx); pos = pos + 2
+                    elseif nx == 98 then
+                        on = on + 1; out[on] = string.char(8); pos = pos + 2
+                    elseif nx == 102 then
+                        on = on + 1; out[on] = string.char(12); pos = pos + 2
+                    elseif nx == 110 then
+                        on = on + 1; out[on] = "\n"; pos = pos + 2
+                    elseif nx == 114 then
+                        on = on + 1; out[on] = "\r"; pos = pos + 2
+                    elseif nx == 116 then
+                        on = on + 1; out[on] = "\t"; pos = pos + 2
+                    elseif nx == 117 then
+                        local hex = string.sub(str, pos + 2, pos + 5)
+                        local code = tonumber(hex, 16) or 0
+                        if code <= 255 then
+                            on = on + 1; out[on] = string.char(code)
+                        elseif code <= 2047 then
+                            on = on + 1
+                            out[on] = string.char(math.floor(code / 64) + 192, (code % 64) + 128)
+                        else
+                            on = on + 1
+                            out[on] = string.char(math.floor(code / 4096) + 224, math.floor((code % 4096) / 64) + 128, (code % 64) + 128)
+                        end
+                        pos = pos + 6
+                    else
+                        on = on + 1; out[on] = string.char(nx or 0); pos = pos + 2
+                    end
+                else
+                    on = on + 1; out[on] = string.char(c); pos = pos + 1
+                end
+            end
+            error("unterminated string")
+        end
+        local function parse_num()
+            local st = pos
+            if string.byte(str, pos) == 45 then pos = pos + 1 end
+            while pos <= len do
+                local c = string.byte(str, pos)
+                if (c >= 48 and c <= 57) or c == 46 or c == 101 or c == 69 or c == 43 or c == 45 then
+                    pos = pos + 1
+                else
+                    break
+                end
+            end
+            return tonumber(string.sub(str, st, pos - 1))
+        end
+        local function parse_arr()
+            pos = pos + 1
+            local arr = {}
+            local an = 0
+            skip()
+            if string.byte(str, pos) == 93 then
+                pos = pos + 1
+                return arr
+            end
+            while true do
+                skip()
+                an = an + 1
+                arr[an] = parse_value()
+                skip()
+                local c = string.byte(str, pos)
+                if c == 93 then
+                    pos = pos + 1
+                    return arr
+                end
+                pos = pos + 1
+            end
+        end
+        local function parse_obj()
+            pos = pos + 1
+            local obj = {}
+            skip()
+            if string.byte(str, pos) == 125 then
+                pos = pos + 1
+                return obj
+            end
+            while true do
+                skip()
+                local k = parse_str()
+                skip()
+                pos = pos + 1
+                skip()
+                obj[k] = parse_value()
+                skip()
+                local c = string.byte(str, pos)
+                if c == 125 then
+                    pos = pos + 1
+                    return obj
+                end
+                pos = pos + 1
+            end
+        end
+        parse_value = function()
+            skip()
+            local c = string.byte(str, pos)
+            if c == 34 then return parse_str()
+            elseif c == 123 then return parse_obj()
+            elseif c == 91 then return parse_arr()
+            elseif c == 116 then pos = pos + 4; return true
+            elseif c == 102 then pos = pos + 5; return false
+            elseif c == 110 then pos = pos + 4; return nil
+            else return parse_num() end
+        end
+        return parse_value()
+    end
+end
+
+do
+    function __RT.decode(payload, seed)
+        local out = {}
+        local on = 0
+        local tmp = {}
+        local tn = 0
+        local s = seed
+        local function step(v)
+            local lo = bit32.band(v, 65535)
+            local hi = bit32.rshift(v, 16)
+            local p0 = lo * 26125
+            local p1 = lo * 25 + hi * 26125 + math.floor(p0 / 65536)
+            local l = p0 % 65536
+            local m = p1 % 65536
+            local prod = l + m * 65536
+            local t = prod + 1013904223
+            if t >= 4294967296 then t = t - 4294967296 end
+            return t
+        end
+        local function emit_byte(b)
+            s = step(s)
+            local k = bit32.band(s, 255)
+            tn = tn + 1
+            tmp[tn] = bit32.bxor(b, k)
+            if tn == 64 then
+                on = on + 1
+                out[on] = string.char(__RT.U(tmp, 1, 64))
+                tn = 0
+            end
+        end
+        local n = #payload
+        local i = 1
+        local q = { 0, 0, 0, 0 }
+        local qn = 0
+        while i <= n do
+            local c = string.byte(payload, i)
+            i = i + 1
+            if c >= 33 and c <= 126 then
+                local v = -1
+                if c >= 65 and c <= 90 then v = c - 65
+                elseif c >= 97 and c <= 122 then v = c - 71
+                elseif c >= 48 and c <= 57 then v = c + 4
+                elseif c == 43 then v = 62
+                elseif c == 47 then v = 63
+                elseif c == 61 then v = -2
+                end
+                if v ~= -1 then
+                    qn = qn + 1
+                    q[qn] = v
+                    if qn == 4 then
+                        local a1, a2, a3, a4 = q[1], q[2], q[3], q[4]
+                        if a1 >= 0 and a2 >= 0 then
+                            emit_byte(bit32.bor(bit32.lshift(a1, 2), bit32.rshift(a2, 4)))
+                            if a3 >= 0 then
+                                emit_byte(bit32.bor(bit32.lshift(bit32.band(a2, 15), 4), bit32.rshift(a3, 2)))
+                                if a4 >= 0 then
+                                    emit_byte(bit32.bor(bit32.lshift(bit32.band(a3, 3), 6), a4))
+                                end
+                            end
+                        end
+                        qn = 0
+                    end
+                end
+            end
+        end
+        if tn > 0 then
+            on = on + 1
+            out[on] = string.char(__RT.U(tmp, 1, tn))
+        end
+        return table.concat(out)
+    end
+end
+
+do
+    function __RT.run(payload, seed)
+        local data = __RT.decode(payload, seed)
+        local ast = __RT.json(data)
+        local root = __RT.scope(nil)
+        local sig = __RT.exec(ast.body, root)
+        if sig ~= nil and sig.kind == "return" then
+            local vals = sig.vals
+            if vals.n == 0 then return
+            elseif vals.n == 1 then return vals[1]
+            elseif vals.n == 2 then return vals[1], vals[2]
+            elseif vals.n == 3 then return vals[1], vals[2], vals[3]
+            elseif vals.n == 4 then return vals[1], vals[2], vals[3], vals[4]
+            elseif vals.n <= 1024 then return __RT.U(vals, 1, vals.n)
+            else error("too many return values") end
+        end
+    end
+end
+`;
+
+let mangleCounter = 0;
+
+function randIdent(prefix) {
+  mangleCounter++;
+  const a = ((Math.random() * 0xFFFFFFFF) >>> 0).toString(16).padStart(8, '0');
+  const b = ((mangleCounter * 2654435761) >>> 0).toString(16).padStart(8, '0');
+  return '_0x' + prefix + a + b;
+}
+
+function mangleVM(code) {
+  const fieldMap = Object.create(null);
+  const tokenMap = Object.create(null);
+  let out = code.replace(/\b__RT\.([A-Za-z][A-Za-z0-9_]*)/g, (m, f) => {
+    if (!fieldMap[f]) fieldMap[f] = randIdent('f');
+    return '__RT.' + fieldMap[f];
+  });
+  out = out.replace(/\b(__[A-Za-z0-9_]+)\b/g, (m) => {
+    if (!tokenMap[m]) tokenMap[m] = randIdent('v');
+    return tokenMap[m];
+  });
+  return {
+    code: out,
+    rtName: tokenMap['__RT'],
+    runField: fieldMap['run']
+  };
+}
+
+function pushUtf8(bytes, cp) {
+  if (cp <= 0x7F) {
+    bytes.push(cp);
+  } else if (cp <= 0x7FF) {
+    bytes.push(0xC0 | (cp >> 6), 0x80 | (cp & 0x3F));
+  } else if (cp <= 0xFFFF) {
+    bytes.push(0xE0 | (cp >> 12), 0x80 | ((cp >> 6) & 0x3F), 0x80 | (cp & 0x3F));
+  } else {
+    bytes.push(0xF0 | (cp >> 18), 0x80 | ((cp >> 12) & 0x3F), 0x80 | ((cp >> 6) & 0x3F), 0x80 | (cp & 0x3F));
+  }
+}
+
+function jsonToPseudoLatin1Bytes(json) {
+  const bytes = [];
+  let i = 0;
+  const n = json.length;
+  while (i < n) {
+    const code = json.charCodeAt(i);
+    if (code <= 0xFF) {
+      bytes.push(code & 0xFF);
+      i++;
+    } else if (code >= 0xD800 && code <= 0xDBFF && i + 1 < n) {
+      const next = json.charCodeAt(i + 1);
+      if (next >= 0xDC00 && next <= 0xDFFF) {
+        const cp = 0x10000 + ((code - 0xD800) << 10) + (next - 0xDC00);
+        pushUtf8(bytes, cp);
+        i += 2;
+      } else {
+        bytes.push(code & 0xFF);
+        i++;
+      }
+    } else {
+      pushUtf8(bytes, code);
+      i++;
+    }
+  }
+  return new Uint8Array(bytes);
+}
+
+function bytesToBase64(bytes) {
+  let binary = '';
+  const chunk = 0x8000;
+  for (let i = 0; i < bytes.length; i += chunk) {
+    binary += String.fromCharCode.apply(null, bytes.subarray(i, i + chunk));
+  }
+  return btoa(binary);
+}
+
+function makeDecoys(count) {
+  const lines = [];
+  lines.push('do');
+  lines.push('  local _dk = {}');
+  for (let i = 1; i <= count; i++) {
+    const h1 = ((i * 2654435761) >>> 0).toString(16).padStart(8, '0');
+    const h2 = (((i + 77) * 1597334677) >>> 0).toString(16).padStart(8, '0');
+    lines.push('  _dk[' + i + '] = function(_a, _b, _c, _d)');
+    lines.push('    local _x1 = bit32.bxor(_a or ' + i + ', _b or ' + ((i * 3 + 1) & 0xFFFF) + ')');
+    lines.push('    local _x2 = bit32.band(_x1, 255)');
+    lines.push('    local _x3 = bit32.lshift(_x2, ' + (i % 7) + ')');
+    lines.push('    local _x4 = bit32.rshift(_x3, ' + (i % 5) + ')');
+    lines.push('    local _x5 = bit32.bor(_x4, 0x' + h1.slice(0, 4) + ')');
+    lines.push('    local _x6 = math.floor((_x5 + (_c or 0x' + h2.slice(0, 4) + ') + 1) / ' + ((i % 9) + 2) + ')');
+    lines.push('    if _x6 == -1 then return _d, _x1, _x6 end');
+    lines.push('    return _a, _b, _c, _x5');
+    lines.push('  end');
+  }
+  lines.push('end');
+  return lines.join('\n');
+}
+
+function setStatus(cls, msg) {
+  const el = $('status');
+  el.className = cls;
+  el.textContent = msg;
+}
+
+$('run').onclick = () => {
+  const src = $('src').value.replace(/^\uFEFF/, '');
+  if (!src.trim()) {
+    setStatus('err', 'Paste script first');
+    return;
+  }
+  if (typeof luaparse === 'undefined') {
+    setStatus('err', 'Parser not loaded');
+    return;
+  }
+
+  setStatus('work', 'Obfuscating...');
+  $('run').disabled = true;
+  $('copy').disabled = true;
+
+  setTimeout(() => {
+    try {
+      const ast = luaparse.parse(src, {
+        luaVersion: '5.1',
+        encodingMode: 'pseudo-latin1',
+        locations: false,
+        ranges: false,
+        scope: false,
+        comments: false
+      });
+
+      const json = JSON.stringify(ast);
+      const bytes = jsonToPseudoLatin1Bytes(json);
+
+      let seed = (Math.random() * 0xFFFFFFFF) >>> 0;
+      if (seed === 0) seed = 1;
+      let s = seed;
+      const enc = new Uint8Array(bytes.length);
+      for (let i = 0; i < bytes.length; i++) {
+        s = (Math.imul(s, 1664525) + 1013904223) >>> 0;
+        enc[i] = bytes[i] ^ (s & 0xFF);
+      }
+
+      const b64 = bytesToBase64(enc);
+      const decoys = makeDecoys(450);
+      const vm = mangleVM(VM_TEMPLATE);
+
+      const pName = randIdent('p');
+      const sName = randIdent('s');
+
+      const output =
+        '-- [REVIVED]\n' +
+        'local ' + pName + ' = [===[' + b64 + ']===]\n' +
+        'local ' + sName + ' = ' + seed + '\n' +
+        decoys + '\n' +
+        vm.code + '\n' +
+        'return ' + vm.rtName + '.' + vm.runField + '(' + pName + ', ' + sName + ')\n';
+
+      luaparse.parse(output, {
+        luaVersion: '5.1',
+        encodingMode: 'pseudo-latin1',
+        locations: false,
+        ranges: false,
+        scope: false,
+        comments: false
+      });
+
+      $('out').value = output;
+      $('copy').disabled = false;
+      setStatus('ok', 'Done — ' + output.split('\n').length + ' lines, ' + output.length + ' bytes');
+    } catch (e) {
+      $('out').value = '';
+      $('copy').disabled = true;
+      setStatus('err', 'Error: ' + e.message);
+    } finally {
+      $('run').disabled = false;
+    }
+  }, 10);
+};
+
+$('copy').onclick = async () => {
+  const out = $('out').value;
+  if (!out) return;
+  try {
+    await navigator.clipboard.writeText(out);
+    setStatus('ok', 'Copied');
+  } catch (e) {
+    $('out').select();
+    document.execCommand('copy');
+    setStatus('ok', 'Copied');
+  }
+};
+</script>
+</body>
+</html>
